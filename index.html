@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Puntos</title>
+<style>
+body{margin:0;background:#fff6e9;color:#2b1b10;font:16px/1.4 system-ui,sans-serif}
+main{max-width:420px;margin:auto;padding:16px}
+.box{background:#fff;border-radius:20px;padding:16px;margin-bottom:14px}
+.card{color:#fff}
+.dots{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;margin:12px 0}
+.dots i{aspect-ratio:1;border-radius:50%;border:2px dashed #ffffff80}
+.dots i.on{background:#ffb33e;border:2px solid #ffb33e}
+input,button{font:inherit;width:100%;box-sizing:border-box;padding:12px;margin-top:8px;border-radius:12px;border:1px solid #e5d3ba}
+button{background:#e0912f;color:#fff;border:0;font-weight:700}
+.big{font:700 34px ui-monospace,monospace;text-align:center;letter-spacing:3px}
+#qr{display:flex;justify-content:center;margin-top:12px}
+</style>
+</head>
+<body>
+<main><h1>Puntos</h1><p id="msg" aria-live="polite"></p><div id="app">Loading…</div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const URL_ = 'https://ydipmzxsziektjbvmmay.supabase.co';
+const KEY = 'sb_publishable_kuejNwA20mrTJm1pNT2W-g_zNETEtpF';
+const q = new URLSearchParams(location.search);
+const isStaff = q.has('staff');
+// Separate storage so staff and customer logins don't overwrite each other
+const db = supabase.createClient(URL_, KEY, {auth:{storageKey: isStaff ? 'puntos-staff' : 'puntos-customer'}});
+const app = document.getElementById('app');
+const say = t => document.getElementById('msg').textContent = t;
+const esc = s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+const ok = r => { if (r.error) throw r.error; return r.data; };
+const run = fn => async () => { say(''); try { await fn(); } catch (e) { say('❌ ' + e.message); } };
+const on = (id, fn) => document.getElementById(id).onclick = run(fn);
+const val = id => document.getElementById(id).value;
+
+async function customer() {
+  let {data:{session}} = await db.auth.getSession();
+  if (!session) ok(await db.auth.signInAnonymously());
+  if (q.get('shop')) ok(await db.rpc('join_shop', {p_shop: q.get('shop')}));
+  await wallet();
+}
+async function wallet() {
+  const shops = ok(await db.from('shops').select('*'));
+  const cards = ok(await db.from('cards').select('*'));
+  app.innerHTML = `<div class="box"><b>Receipt code</b><input id="code" autocapitalize="characters" autocomplete="off"><button id="add">Add point</button></div>` +
+    (cards.map(c => {
+      const s = shops.find(x => x.id === c.shop_id);
+      const dots = Array.from({length:s.goal}, (_, i) => `<i class="${i < c.points ? 'on' : ''}"></i>`).join('');
+      return `<div class="box card" style="background:${esc(s.color)}"><b>${esc(s.name)}</b><div class="dots">${dots}</div>${c.points}/${s.goal} · ${esc(s.reward)}` +
+        (c.reward_code ? `<p>🎉 Show this to staff:</p><div class="big">${esc(c.reward_code)}</div>` : '') + `</div>`;
+    }).join('') || '<p>No cards yet. Scan a shop’s QR code or enter a receipt code.</p>') +
+    `<button id="refresh">Refresh</button>`;
+  on('add', async () => { ok(await db.rpc('redeem_code', {p_code: val('code')})); await wallet(); say('✅ Point added!'); });
+  on('refresh', wallet);
+}
+
+async function staff() {
+  const {data:{session}} = await db.auth.getSession();
+  if (!session) {
+    app.innerHTML = `<div class="box"><b>Staff login</b><input id="email" type="email" placeholder="Email"><input id="pass" type="password" placeholder="Password"><button id="login">Log in</button></div>`;
+    on('login', async () => { ok(await db.auth.signInWithPassword({email: val('email'), password: val('pass')})); await staff(); });
+    return;
+  }
+  const rows = ok(await db.from('staff').select('shop_id, shops(*)'));
+  if (!rows.length) { app.textContent = 'This account is not linked to a shop yet.'; return; }
+  const s = rows[0].shops;
+  app.innerHTML = `<div class="box"><b>${esc(s.name)}: new code</b><input id="total" type="number" inputmode="decimal" step="0.01" placeholder="Order total in €"><button id="make">Make code</button><div class="big" id="out"></div></div>
+    <div class="box"><b>Give reward</b><input id="rc" autocapitalize="characters" placeholder="Customer's reward code"><button id="give">Confirm reward</button></div>
+    <div class="box"><b>Customers scan this to get the card</b><div id="qr"></div></div>`;
+  new QRCode(document.getElementById('qr'), {text: location.origin + location.pathname + '?shop=' + s.id, width: 200, height: 200});
+  on('make', async () => {
+    document.getElementById('out').textContent = '';
+    document.getElementById('out').textContent = ok(await db.rpc('issue_code', {p_shop: s.id, p_total: Number(val('total'))}));
+  });
+  on('give', async () => { ok(await db.rpc('use_reward', {p_shop: s.id, p_code: val('rc')})); say('✅ Give the customer their ' + s.reward.toLowerCase() + '.'); });
+}
+run(isStaff ? staff : customer)();
+</script>
+</body>
+</html>
